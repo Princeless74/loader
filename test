@@ -1,0 +1,185 @@
+
+
+// components/UsersVirtualTable.tsx
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import type { UserRow, UsersPage } from "../server/users.loader";
+// server/users.loader.ts
+import { Prisma, PrismaClient } from "@prisma/client";
+
+const prisma = new PrismaClient();
+
+export const userTableSelect = {
+  id: true,
+  email: true,
+  name: true,
+  createdAt: true,
+} satisfies Prisma.UserSelect;
+
+export type UserRow = Prisma.UserGetPayload<{ select: typeof userTableSelect }>;
+
+export interface UsersPage {
+  items: UserRow[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export async function loadUsersPage(params: {
+  cursor?: string | null;
+  limit?: number;
+}): Promise<UsersPage> {
+  const limit = params.limit ?? 50;
+
+  const rows = await prisma.user.findMany({
+    take: limit + 1,
+    ...(params.cursor
+      ? {
+          cursor: { id: params.cursor },
+          skip: 1,
+        }
+      : {}),
+    orderBy: { id: "asc" },
+    select: userTableSelect,
+  });
+
+  const hasMore = rows.length > limit;
+  const items = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? items[items.length - 1].id : null;
+
+  return { items, nextCursor, hasMore };
+}
+
+
+interface UsersVirtualTableProps {
+  initialPage: UsersPage;
+  /** Fonction branchée sur ton loader/fetcher (pas une route REST manuelle) */
+  loadMore: (cursor: string) => Promise<UsersPage>;
+  rowHeight?: number;
+}
+
+export function UsersVirtualTable({
+  initialPage,
+  loadMore,
+  rowHeight = 44,
+}: UsersVirtualTableProps) {
+  const [rows, setRows] = useState<UserRow[]>(initialPage.items);
+  const [nextCursor, setNextCursor] = useState<string | null>(initialPage.nextCursor);
+  const [hasMore, setHasMore] = useState<boolean>(initialPage.hasMore);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // +1 ligne "sentinelle" en fin de liste tant qu'il reste des pages
+  const totalCount = hasMore ? rows.length + 1 : rows.length;
+
+  const rowVirtualizer = useVirtualizer({
+    count: totalCount,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => rowHeight,
+    overscan: 8,
+  });
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
+  const { paddingTop, paddingBottom } = useMemo(() => {
+    if (virtualItems.length === 0) {
+      return { paddingTop: 0, paddingBottom: 0 };
+    }
+    const first = virtualItems[0];
+    const last = virtualItems[virtualItems.length - 1];
+    return {
+      paddingTop: first.start,
+      paddingBottom: Math.max(0, rowVirtualizer.getTotalSize() - last.end),
+    };
+  }, [virtualItems, rowVirtualizer.getTotalSize()]);
+
+  useEffect(() => {
+    const lastItem = virtualItems[virtualItems.length - 1];
+    if (!lastItem) return;
+
+    const reachedEnd = lastItem.index >= rows.length - 1;
+    if (reachedEnd && hasMore && nextCursor && !isLoadingMore) {
+      let cancelled = false;
+      setIsLoadingMore(true);
+
+      loadMore(nextCursor)
+        .then((page) => {
+          if (cancelled) return;
+          setRows((prev) => {
+            const seen = new Set(prev.map((r) => r.id));
+            const fresh = page.items.filter((r) => !seen.has(r.id));
+            return [...prev, ...fresh];
+          });
+          setNextCursor(page.nextCursor);
+          setHasMore(page.hasMore);
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingMore(false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [virtualItems, rows.length, hasMore, nextCursor, isLoadingMore, loadMore]);
+
+  return (
+    <div
+      ref={scrollContainerRef}
+      style={{ height: 600, overflow: "auto", position: "relative" }}
+    >
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead style={{ position: "sticky", top: 0, zIndex: 1 }}>
+          <tr>
+            <th style={{ textAlign: "left", height: rowHeight }}>ID</th>
+            <th style={{ textAlign: "left", height: rowHeight }}>Nom</th>
+            <th style={{ textAlign: "left", height: rowHeight }}>Email</th>
+            <th style={{ textAlign: "left", height: rowHeight }}>Créé le</th>
+          </tr>
+        </thead>
+        <tbody>
+          {paddingTop > 0 && (
+            <tr>
+              <td colSpan={4} style={{ height: paddingTop, padding: 0, border: 0 }} />
+            </tr>
+          )}
+
+          {virtualItems.map((virtualRow) => {
+            const isLoaderRow = virtualRow.index >= rows.length;
+            const user = rows[virtualRow.index];
+
+            if (isLoaderRow) {
+              return (
+                <tr key="loader-row" style={{ height: rowHeight }}>
+                  <td colSpan={4}>
+                    {isLoadingMore ? "Chargement..." : "Défiler pour charger plus"}
+                  </td>
+                </tr>
+              );
+            }
+
+            return (
+              <tr
+                key={user.id}
+                data-index={virtualRow.index}
+                ref={rowVirtualizer.measureElement}
+                style={{ height: rowHeight }}
+              >
+                <td>{user.id}</td>
+                <td>{user.name ?? "—"}</td>
+                <td>{user.email}</td>
+                <td>{new Date(user.createdAt).toLocaleDateString("fr-FR")}</td>
+              </tr>
+            );
+          })}
+
+          {paddingBottom > 0 && (
+            <tr>
+              <td colSpan={4} style={{ height: paddingBottom, padding: 0, border: 0 }} />
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
