@@ -1,0 +1,208 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+
+export interface LoaderPage<TItem, TCursor = string> {
+  items: TItem[];
+  nextCursor: TCursor | null;
+  hasMore: boolean;
+}
+
+export interface VirtualizedInfiniteTbodyProps<
+  TItem,
+  TCursor = string,
+> extends React.HTMLAttributes<HTMLTableSectionElement> {
+  /** Conteneur scrollable parent (obligatoire pour @tanstack/react-virtual) */
+  scrollContainerRef: React.RefObject<HTMLElement | null>;
+  /** Page initiale renvoyée par ton loader Prisma */
+  initialPage: LoaderPage<TItem, TCursor>;
+  /** Fonction de chargement de la page suivante (typée comme ton loader) */
+  onLoadMore: (cursor: TCursor) => Promise<LoaderPage<TItem, TCursor>>;
+  /** Clé unique par ligne (ex. `(user) => user.id`) */
+  getRowKey: (item: TItem, index: number) => React.Key;
+  /** Nombre de colonnes pour le colSpan des spacers et de la ligne de chargement */
+  colSpan: number;
+  /** Hauteur estimée d'un <tr> en pixels */
+  rowHeight?: number;
+  /** Nombre de lignes montées hors écran */
+  overscan?: number;
+  /** Réinitialise la liste quand le tri ou un paramètre de loader change */
+  resetKey?: string;
+  /** Rendu de ton <tr> et de ses <td> à partir des données typées du loader */
+  renderRow: (
+    item: TItem,
+    context: {
+      index: number;
+      measureRef: (node: HTMLTableRowElement | null) => void;
+    }
+  ) => React.ReactNode;
+  /** Contenu optionnel de la ligne de chargement */
+  renderLoadingRow?: (isLoading: boolean) => React.ReactNode;
+  /** Contenu optionnel si initialPage.items est vide */
+  renderEmptyRow?: () => React.ReactNode;
+}
+
+export function VirtualizedInfiniteTbody<TItem, TCursor = string>({
+  scrollContainerRef,
+  initialPage,
+  onLoadMore,
+  getRowKey,
+  colSpan,
+  rowHeight = 44,
+  overscan = 8,
+  resetKey,
+  renderRow,
+  renderLoadingRow,
+  renderEmptyRow,
+  ...tbodyProps
+}: VirtualizedInfiniteTbodyProps<TItem, TCursor>) {
+  const [items, setItems] = useState<TItem[]>(initialPage.items);
+  const [nextCursor, setNextCursor] = useState<TCursor | null>(
+    initialPage.nextCursor
+  );
+  const [hasMore, setHasMore] = useState<boolean>(initialPage.hasMore);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  const inFlightCursorRef = useRef<TCursor | null>(null);
+
+  // Synchronisation si le loader parent renvoie une nouvelle page initiale (ex. changement de tri)
+  useEffect(() => {
+    setItems(initialPage.items);
+    setNextCursor(initialPage.nextCursor);
+    setHasMore(initialPage.hasMore);
+    setIsLoadingMore(false);
+    inFlightCursorRef.current = null;
+  }, [
+    resetKey,
+    initialPage.items,
+    initialPage.nextCursor,
+    initialPage.hasMore,
+  ]);
+
+  const totalCount = hasMore ? items.length + 1 : items.length;
+
+  const rowVirtualizer = useVirtualizer({
+    count: totalCount,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => rowHeight,
+    overscan,
+  });
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
+  const { paddingTop, paddingBottom } = useMemo(() => {
+    if (virtualItems.length === 0) {
+      return { paddingTop: 0, paddingBottom: 0 };
+    }
+    const first = virtualItems[0];
+    const last = virtualItems[virtualItems.length - 1];
+    return {
+      paddingTop: first.start,
+      paddingBottom: Math.max(0, rowVirtualizer.getTotalSize() - last.end),
+    };
+  }, [virtualItems, rowVirtualizer.getTotalSize()]);
+
+  useEffect(() => {
+    const lastVirtual = virtualItems[virtualItems.length - 1];
+    if (!lastVirtual) return;
+
+    const reachedEnd = lastVirtual.index >= items.length - 1;
+    if (!reachedEnd || !hasMore || nextCursor === null || isLoadingMore) {
+      return;
+    }
+
+    if (inFlightCursorRef.current === nextCursor) {
+      return;
+    }
+
+    let cancelled = false;
+    inFlightCursorRef.current = nextCursor;
+    setIsLoadingMore(true);
+
+    onLoadMore(nextCursor)
+      .then((page) => {
+        if (cancelled) return;
+
+        setItems((prev) => {
+          const existingKeys = new Set(prev.map((row, idx) => getRowKey(row, idx)));
+          const fresh = page.items.filter(
+            (row, idx) => !existingKeys.has(getRowKey(row, idx))
+          );
+          return [...prev, ...fresh];
+        });
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+      })
+      .finally(() => {
+        inFlightCursorRef.current = null;
+        if (!cancelled) {
+          setIsLoadingMore(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    virtualItems,
+    items.length,
+    hasMore,
+    nextCursor,
+    isLoadingMore,
+    onLoadMore,
+    getRowKey,
+  ]);
+
+  if (items.length === 0 && !hasMore && renderEmptyRow) {
+    return <tbody {...tbodyProps}>{renderEmptyRow()}</tbody>;
+  }
+
+  return (
+    <tbody {...tbodyProps}>
+      {paddingTop > 0 && (
+        <tr aria-hidden="true">
+          <td
+            colSpan={colSpan}
+            style={{ height: paddingTop, padding: 0, border: 0 }}
+          />
+        </tr>
+      )}
+
+      {virtualItems.map((virtualRow) => {
+        const isLoaderRow = virtualRow.index >= items.length;
+
+        if (isLoaderRow) {
+          if (renderLoadingRow) {
+            return renderLoadingRow(isLoadingMore);
+          }
+          return (
+            <tr key="infinite-loader-row" style={{ height: rowHeight }}>
+              <td colSpan={colSpan}>
+                {isLoadingMore ? "Chargement..." : "Défiler pour charger plus"}
+              </td>
+            </tr>
+          );
+        }
+
+        const item = items[virtualRow.index];
+
+        return (
+          <React.Fragment key={getRowKey(item, virtualRow.index)}>
+            {renderRow(item, {
+              index: virtualRow.index,
+              measureRef: rowVirtualizer.measureElement,
+            })}
+          </React.Fragment>
+        );
+      })}
+
+      {paddingBottom > 0 && (
+        <tr aria-hidden="true">
+          <td
+            colSpan={colSpan}
+            style={{ height: paddingBottom, padding: 0, border: 0 }}
+          />
+        </tr>
+      )}
+    </tbody>
+  );
+}
