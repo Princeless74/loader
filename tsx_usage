@@ -1,0 +1,80 @@
+import React, { useRef, useState } from "react";
+import {
+  VirtualizedInfiniteTbody,
+  type LoaderPage,
+} from "./VirtualizedInfiniteTbody";
+import type { UserRow } from "../server/users.loader";
+
+interface UsersTableProps {
+  initialPage: LoaderPage<UserRow, string>;
+  loadUsersPage: (params: {
+    cursor?: string | null;
+    sortBy: "id" | "name" | "email" | "createdAt";
+    sortDir: "asc" | "desc";
+  }) => Promise<LoaderPage<UserRow, string>>;
+}
+
+export function UsersTable({ initialPage, loadUsersPage }: UsersTableProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [sortBy, setSortBy] = useState<"id" | "name" | "email" | "createdAt">(
+    "id"
+  );
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+
+  return (
+    <div
+      ref={scrollContainerRef}
+      style={{ height: 600, overflow: "auto", position: "relative" }}
+    >
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead style={{ position: "sticky", top: 0, zIndex: 1 }}>
+          <tr>
+            <th>
+              <button
+                type="button"
+                onClick={() => {
+                  setSortBy("id");
+                  setSortDir((d) => (sortBy === "id" && d === "asc" ? "desc" : "asc"));
+                }}
+              >
+                ID
+              </button>
+            </th>
+            <th>Nom</th>
+            <th>Email</th>
+            <th>Créé le</th>
+          </tr>
+        </thead>
+
+        <VirtualizedInfiniteTbody<UserRow, string>
+          scrollContainerRef={scrollContainerRef}
+          initialPage={initialPage}
+          colSpan={4}
+          rowHeight={44}
+          resetKey={`${sortBy}:${sortDir}`}
+          getRowKey={(user) => user.id}
+          onLoadMore={(cursor) =>
+            loadUsersPage({ cursor, sortBy, sortDir })
+          }
+          renderRow={(user, { index, measureRef }) => (
+            <tr
+              data-index={index}
+              ref={measureRef}
+              style={{ height: 44 }}
+            >
+              <td>{user.id}</td>
+              <td>{user.name ?? "—"}</td>
+              <td>{user.email}</td>
+              <td>{new Date(user.createdAt).toLocaleDateString("fr-FR")}</td>
+            </tr>
+          )}
+          renderEmptyRow={() => (
+            <tr>
+              <td colSpan={4}>Aucun utilisateur trouvé.</td>
+            </tr>
+          )}
+        />
+      </table>
+    </div>
+  );
+}
