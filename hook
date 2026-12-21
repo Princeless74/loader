@@ -1,0 +1,142 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+
+export interface CursorPage<TItem, TCursor = string> {
+  items: TItem[];
+  nextCursor: TCursor | null;
+}
+
+export interface UseVirtualizedInfiniteScrollOptions<TItem, TCursor = string> {
+  scrollContainerRef: React.RefObject<HTMLElement | null>;
+  initialItems: TItem[];
+  initialNextCursor: TCursor | null;
+  onLoadMore: (cursor: TCursor) => Promise<CursorPage<TItem, TCursor>>;
+  getRowKey: (item: TItem, index: number) => React.Key;
+  rowHeight?: number;
+  overscan?: number;
+  resetKey?: string;
+}
+
+export function useVirtualizedInfiniteScroll<TItem, TCursor = string>({
+  scrollContainerRef,
+  initialItems,
+  initialNextCursor,
+  onLoadMore,
+  getRowKey,
+  rowHeight = 44,
+  overscan = 8,
+  resetKey,
+}: UseVirtualizedInfiniteScrollOptions<TItem, TCursor>) {
+  const [items, setItems] = useState<TItem[]>(initialItems);
+  const [nextCursor, setNextCursor] = useState<TCursor | null>(
+    initialNextCursor
+  );
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const inFlightCursorRef = useRef<TCursor | null>(null);
+
+  useEffect(() => {
+    setItems(initialItems);
+    setNextCursor(initialNextCursor);
+    setIsLoadingMore(false);
+    setError(null);
+    inFlightCursorRef.current = null;
+  }, [resetKey, initialItems, initialNextCursor]);
+
+  const hasMore = nextCursor !== null;
+  const totalCount = hasMore ? items.length + 1 : items.length;
+
+  const rowVirtualizer = useVirtualizer({
+    count: totalCount,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => rowHeight,
+    overscan,
+  });
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
+  const { paddingTop, paddingBottom } = useMemo(() => {
+    if (virtualItems.length === 0) {
+      return { paddingTop: 0, paddingBottom: 0 };
+    }
+    const first = virtualItems[0];
+    const last = virtualItems[virtualItems.length - 1];
+    return {
+      paddingTop: first.start,
+      paddingBottom: Math.max(0, rowVirtualizer.getTotalSize() - last.end),
+    };
+  }, [virtualItems, rowVirtualizer.getTotalSize()]);
+
+  const loadNextBatch = (cursorToLoad: TCursor) => {
+    if (inFlightCursorRef.current === cursorToLoad || isLoadingMore) return;
+
+    inFlightCursorRef.current = cursorToLoad;
+    setIsLoadingMore(true);
+    setError(null);
+
+    onLoadMore(cursorToLoad)
+      .then((page) => {
+        setItems((prev) => {
+          const seen = new Set(prev.map((row, idx) => getRowKey(row, idx)));
+          const fresh = page.items.filter(
+            (row, idx) => !seen.has(getRowKey(row, idx))
+          );
+          return [...prev, ...fresh];
+        });
+        setNextCursor(page.nextCursor);
+      })
+      .catch((err) => {
+        setError(
+          err instanceof Error ? err.message : "Erreur de chargement du lot."
+        );
+      })
+      .finally(() => {
+        inFlightCursorRef.current = null;
+        setIsLoadingMore(false);
+      });
+  };
+
+  useEffect(() => {
+    const lastVirtual = virtualItems[virtualItems.length - 1];
+    if (!lastVirtual || error) return;
+
+    const reachedEnd = lastVirtual.index >= items.length - 1;
+    if (reachedEnd && nextCursor !== null && !isLoadingMore) {
+      loadNextBatch(nextCursor);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [virtualItems, items.length, nextCursor, isLoadingMore, error]);
+
+  const retry = () => {
+    if (nextCursor !== null) loadNextBatch(nextCursor);
+  };
+
+  const rows = virtualItems.map((virtualRow) => {
+    const isLoaderRow = virtualRow.index >= items.length;
+    const item = isLoaderRow ? undefined : items[virtualRow.index];
+
+    return {
+      key: isLoaderRow
+        ? "infinite-loader-row"
+        : getRowKey(item as TItem, virtualRow.index),
+      index: virtualRow.index,
+      isLoaderRow,
+      item: item as TItem,
+      measureRef: rowVirtualizer.measureElement,
+    };
+  });
+
+  return {
+    items,
+    rows,
+    nextCursor,
+    hasMore,
+    isLoadingMore,
+    error,
+    retry,
+    paddingTop,
+    paddingBottom,
+    rowHeight,
+  };
+}
