@@ -1,79 +1,93 @@
 import React, { useRef, useState } from "react";
-import {
-  VirtualizedInfiniteTbody,
-  type LoaderPage,
-} from "./VirtualizedInfiniteTbody";
-import type { UserRow } from "../server/users.loader";
+import { InfiniteScrollTableSection } from "../components/InfiniteScrollTableSection";
+import type {
+  SortOrder,
+  UserRow,
+  UserSortBy,
+  UsersLoaderData,
+} from "../routes/users.loader";
 
-interface UsersTableProps {
-  initialPage: LoaderPage<UserRow, string>;
-  loadUsersPage: (params: {
-    cursor?: string | null;
-    sortBy: "id" | "name" | "email" | "createdAt";
-    sortDir: "asc" | "desc";
-  }) => Promise<LoaderPage<UserRow, string>>;
-}
-
-export function UsersTable({ initialPage, loadUsersPage }: UsersTableProps) {
+export function UsersPage({ initialData }: { initialData: UsersLoaderData }) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const [sortBy, setSortBy] = useState<"id" | "name" | "email" | "createdAt">(
-    "id"
-  );
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [sortBy, setSortBy] = useState<UserSortBy>(initialData.sortBy);
+  const [sortOrder, setSortOrder] = useState<SortOrder>(initialData.sortOrder);
+
+  async function fetchUsersBatch(cursor: string): Promise<UsersLoaderData> {
+    const params = new URLSearchParams({ cursor, sortBy, sortOrder });
+    const res = await fetch(`/users?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as UsersLoaderData;
+  }
 
   return (
-    <div
-      ref={scrollContainerRef}
-      style={{ height: 600, overflow: "auto", position: "relative" }}
-    >
+    <div ref={scrollContainerRef} style={{ height: 600, overflow: "auto" }}>
       <table style={{ width: "100%", borderCollapse: "collapse" }}>
-        <thead style={{ position: "sticky", top: 0, zIndex: 1 }}>
+        <thead>
           <tr>
-            <th>
-              <button
-                type="button"
-                onClick={() => {
-                  setSortBy("id");
-                  setSortDir((d) => (sortBy === "id" && d === "asc" ? "desc" : "asc"));
-                }}
-              >
-                ID
-              </button>
-            </th>
+            <th>ID</th>
             <th>Nom</th>
             <th>Email</th>
             <th>Créé le</th>
           </tr>
         </thead>
 
-        <VirtualizedInfiniteTbody<UserRow, string>
+        <InfiniteScrollTableSection<UserRow, string>
           scrollContainerRef={scrollContainerRef}
-          initialPage={initialPage}
-          colSpan={4}
-          rowHeight={44}
-          resetKey={`${sortBy}:${sortDir}`}
+          initialItems={initialData.items}
+          initialNextCursor={initialData.nextCursor}
+          resetKey={`${sortBy}:${sortOrder}`}
           getRowKey={(user) => user.id}
-          onLoadMore={(cursor) =>
-            loadUsersPage({ cursor, sortBy, sortDir })
-          }
-          renderRow={(user, { index, measureRef }) => (
-            <tr
-              data-index={index}
-              ref={measureRef}
-              style={{ height: 44 }}
-            >
-              <td>{user.id}</td>
-              <td>{user.name ?? "—"}</td>
-              <td>{user.email}</td>
-              <td>{new Date(user.createdAt).toLocaleDateString("fr-FR")}</td>
-            </tr>
+          onLoadMore={fetchUsersBatch}
+        >
+          {({
+            rows,
+            paddingTop,
+            paddingBottom,
+            rowHeight,
+            isLoadingMore,
+            error,
+            retry,
+          }) => (
+            <tbody className="divide-y divide-slate-200">
+              {paddingTop > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={4} style={{ height: paddingTop, padding: 0, border: 0 }} />
+                </tr>
+              )}
+
+              {rows.map((row) =>
+                row.isLoaderRow ? (
+                  <tr key={row.key} style={{ height: rowHeight }}>
+                    <td colSpan={4}>
+                      {error ? (
+                        <>
+                          {error} <button onClick={retry}>Réessayer</button>
+                        </>
+                      ) : isLoadingMore ? (
+                        "Chargement..."
+                      ) : (
+                        "Défiler pour charger plus"
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={row.key} data-index={row.index} ref={row.measureRef}>
+                    <td>{row.item.id}</td>
+                    <td>{row.item.name ?? "—"}</td>
+                    <td>{row.item.email}</td>
+                    <td>{new Date(row.item.createdAt).toLocaleDateString("fr-FR")}</td>
+                  </tr>
+                )
+              )}
+
+              {paddingBottom > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={4} style={{ height: paddingBottom, padding: 0, border: 0 }} />
+                </tr>
+              )}
+            </tbody>
           )}
-          renderEmptyRow={() => (
-            <tr>
-              <td colSpan={4}>Aucun utilisateur trouvé.</td>
-            </tr>
-          )}
-        />
+        </InfiniteScrollTableSection>
       </table>
     </div>
   );
