@@ -1,217 +1,37 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import React from "react";
+import {
+  useVirtualizedInfiniteScroll,
+  type UseVirtualizedInfiniteScrollOptions,
+} from "../hooks/useVirtualizedInfiniteScroll";
 
-export interface CursorPage<TItem, TCursor = string> {
+export interface ScrollSectionRenderApi<TItem, TCursor = string> {
   items: TItem[];
+  rows: Array<{
+    key: React.Key;
+    index: number;
+    isLoaderRow: boolean;
+    item: TItem;
+    measureRef: (node: HTMLTableRowElement | null) => void;
+  }>;
   nextCursor: TCursor | null;
+  hasMore: boolean;
+  isLoadingMore: boolean;
+  error: string | null;
+  retry: () => void;
+  paddingTop: number;
+  paddingBottom: number;
+  rowHeight: number;
 }
 
-export type TbodyComponentProps = React.ComponentPropsWithoutRef<"tbody">;
-
-export interface VirtualizedInfiniteTbodyProps<TItem, TCursor = string>
-  extends Omit<TbodyComponentProps, "children"> {
-  /** Conteneur scrollable parent (div overflow: auto) */
-  scrollContainerRef: React.RefObject<HTMLElement | null>;
-  /** Lot initial renvoyé par le loader */
-  initialItems: TItem[];
-  /** Curseur du lot suivant renvoyé par le loader initial */
-  initialNextCursor: TCursor | null;
-  /** Composant optionnel pour surcharger <tbody> */
-  tbodyComponent?: React.ComponentType<TbodyComponentProps>;
-  /** Appelé en fin de défilement avec le nextCursor courant */
-  onLoadMore: (cursor: TCursor) => Promise<CursorPage<TItem, TCursor>>;
-  /** Clé unique par ligne */
-  getRowKey: (item: TItem, index: number) => React.Key;
-  /** Nombre de colonnes pour les spacers et la ligne de chargement */
-  colSpan: number;
-  rowHeight?: number;
-  overscan?: number;
-  /** Réinitialise la liste quand le tri change */
-  resetKey?: string;
-  renderRow: (
-    item: TItem,
-    context: {
-      index: number;
-      measureRef: (node: HTMLTableRowElement | null) => void;
-    }
-  ) => React.ReactNode;
-  renderLoadingRow?: (state: {
-    isLoading: boolean;
-    error: string | null;
-    retry: () => void;
-  }) => React.ReactNode;
-  renderEmptyRow?: () => React.ReactNode;
+export interface InfiniteScrollTableSectionProps<TItem, TCursor = string>
+  extends UseVirtualizedInfiniteScrollOptions<TItem, TCursor> {
+  children: (api: ScrollSectionRenderApi<TItem, TCursor>) => React.ReactNode;
 }
 
-const DefaultTbody = (props: TbodyComponentProps) => <tbody {...props} />;
-
-export function VirtualizedInfiniteTbody<TItem, TCursor = string>({
-  scrollContainerRef,
-  initialItems,
-  initialNextCursor,
-  tbodyComponent: TbodyComponent = DefaultTbody,
-  onLoadMore,
-  getRowKey,
-  colSpan,
-  rowHeight = 44,
-  overscan = 8,
-  resetKey,
-  renderRow,
-  renderLoadingRow,
-  renderEmptyRow,
-  ...tbodyProps
-}: VirtualizedInfiniteTbodyProps<TItem, TCursor>) {
-  const [items, setItems] = useState<TItem[]>(initialItems);
-  const [nextCursor, setNextCursor] = useState<TCursor | null>(
-    initialNextCursor
-  );
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const inFlightCursorRef = useRef<TCursor | null>(null);
-
-  useEffect(() => {
-    setItems(initialItems);
-    setNextCursor(initialNextCursor);
-    setIsLoadingMore(false);
-    setError(null);
-    inFlightCursorRef.current = null;
-  }, [resetKey, initialItems, initialNextCursor]);
-
-  const hasMore = nextCursor !== null;
-  const totalCount = hasMore ? items.length + 1 : items.length;
-
-  const rowVirtualizer = useVirtualizer({
-    count: totalCount,
-    getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => rowHeight,
-    overscan,
-  });
-
-  const virtualItems = rowVirtualizer.getVirtualItems();
-
-  const { paddingTop, paddingBottom } = useMemo(() => {
-    if (virtualItems.length === 0) {
-      return { paddingTop: 0, paddingBottom: 0 };
-    }
-    const first = virtualItems[0];
-    const last = virtualItems[virtualItems.length - 1];
-    return {
-      paddingTop: first.start,
-      paddingBottom: Math.max(0, rowVirtualizer.getTotalSize() - last.end),
-    };
-  }, [virtualItems, rowVirtualizer.getTotalSize()]);
-
-  const loadNextBatch = (cursorToLoad: TCursor) => {
-    if (inFlightCursorRef.current === cursorToLoad || isLoadingMore) return;
-
-    inFlightCursorRef.current = cursorToLoad;
-    setIsLoadingMore(true);
-    setError(null);
-
-    onLoadMore(cursorToLoad)
-      .then((page) => {
-        setItems((prev) => {
-          const seen = new Set(prev.map((row, idx) => getRowKey(row, idx)));
-          const fresh = page.items.filter(
-            (row, idx) => !seen.has(getRowKey(row, idx))
-          );
-          return [...prev, ...fresh];
-        });
-        setNextCursor(page.nextCursor);
-      })
-      .catch((err) => {
-        setError(
-          err instanceof Error ? err.message : "Erreur de chargement du lot."
-        );
-      })
-      .finally(() => {
-        inFlightCursorRef.current = null;
-        setIsLoadingMore(false);
-      });
-  };
-
-  useEffect(() => {
-    const lastVirtual = virtualItems[virtualItems.length - 1];
-    if (!lastVirtual || error) return;
-
-    const reachedEnd = lastVirtual.index >= items.length - 1;
-    if (reachedEnd && nextCursor !== null && !isLoadingMore) {
-      loadNextBatch(nextCursor);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [virtualItems, items.length, nextCursor, isLoadingMore, error]);
-
-  if (items.length === 0 && nextCursor === null && renderEmptyRow) {
-    return <TbodyComponent {...tbodyProps}>{renderEmptyRow()}</TbodyComponent>;
-  }
-
-  return (
-    <TbodyComponent {...tbodyProps}>
-      {paddingTop > 0 && (
-        <tr aria-hidden="true">
-          <td
-            colSpan={colSpan}
-            style={{ height: paddingTop, padding: 0, border: 0 }}
-          />
-        </tr>
-      )}
-
-      {virtualItems.map((virtualRow) => {
-        const isLoaderRow = virtualRow.index >= items.length;
-
-        if (isLoaderRow) {
-          const retry = () => {
-            if (nextCursor !== null) loadNextBatch(nextCursor);
-          };
-
-          if (renderLoadingRow) {
-            return (
-              <React.Fragment key="infinite-loader-row">
-                {renderLoadingRow({ isLoading: isLoadingMore, error, retry })}
-              </React.Fragment>
-            );
-          }
-
-          return (
-            <tr key="infinite-loader-row" style={{ height: rowHeight }}>
-              <td colSpan={colSpan}>
-                {error ? (
-                  <span>
-                    {error}{" "}
-                    <button type="button" onClick={retry}>
-                      Réessayer
-                    </button>
-                  </span>
-                ) : isLoadingMore ? (
-                  "Chargement du lot suivant..."
-                ) : (
-                  "Défiler pour charger plus"
-                )}
-              </td>
-            </tr>
-          );
-        }
-
-        const item = items[virtualRow.index];
-        return (
-          <React.Fragment key={getRowKey(item, virtualRow.index)}>
-            {renderRow(item, {
-              index: virtualRow.index,
-              measureRef: rowVirtualizer.measureElement,
-            })}
-          </React.Fragment>
-        );
-      })}
-
-      {paddingBottom > 0 && (
-        <tr aria-hidden="true">
-          <td
-            colSpan={colSpan}
-            style={{ height: paddingBottom, padding: 0, border: 0 }}
-          />
-        </tr>
-      )}
-    </TbodyComponent>
-  );
+export function InfiniteScrollTableSection<TItem, TCursor = string>({
+  children,
+  ...options
+}: InfiniteScrollTableSectionProps<TItem, TCursor>) {
+  const api = useVirtualizedInfiniteScroll(options);
+  return <>{children(api)}</>;
 }
